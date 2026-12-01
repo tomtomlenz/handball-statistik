@@ -75,6 +75,14 @@
   .badge{display:inline-block;min-width:34px;text-align:center;font-weight:800;background:#f2f4f7;
     border-radius:6px;padding:4px 4px;margin-right:6px}
   .badge.swap{background:#fff1c2}
+  .badge.tgl{cursor:pointer;min-width:46px;padding:7px 6px;border:2px solid #d5d9df;touch-action:manipulation;
+    user-select:none;-webkit-user-select:none}
+  .badge.tgl:active{transform:scale(.94)}
+  .badge.on{background:#1b8a4a;border-color:#1b8a4a;color:#fff}
+  .badge.on.swap{border-color:#f0c419}
+  #onCount{font-size:14px;font-weight:700;color:#1b8a4a;background:#e9f6ee;border-radius:8px;padding:6px 10px}
+  #onCount.warn{color:#fff;background:var(--minus)}
+  .legend .bar-on{display:inline-block;width:28px;height:7px;border-radius:4px;background:#1b8a4a;opacity:.6}
   td.tap{font-size:20px;font-weight:700;cursor:pointer;user-select:none;-webkit-user-select:none;
     touch-action:manipulation;transition:background .25s}
   td.tap.zero{color:#c3c7ce;font-weight:500}
@@ -194,13 +202,14 @@
     <tbody id="kBody"></tbody>
   </table>
   </div>
-  <p class="hint" style="text-align:right">Handball-Statistik · Version 1.0 · Alle Daten bleiben auf diesem iPad.</p>
+  <p class="hint" style="text-align:right">Handball-Statistik von Tom Lenz - Version 1.1 - Alle Daten bleiben auf dem iPad.</p>
 </section>
 
 <!-- ======================= STATISTIK ======================= -->
 <section class="tab on" id="tab-stat">
   <div class="bar">
     <span id="gameTitle" style="font-weight:700;font-size:17px"></span>
+    <span id="onCount" style="display:none"></span>
     <span class="spacer"></span>
     <button id="undo" disabled>↶ Rückgängig</button>
     <button id="minusBtn" class="minus">− Korrektur</button>
@@ -208,6 +217,7 @@
     <button id="print">Drucken</button>
   </div>
   <div class="modehint">Korrektur-Modus: Antippen entfernt die letzte passende Aktion – zum Beenden „− Korrektur“ erneut tippen</div>
+  <p class="hint" id="swHint">Optional: Auf die <b>Trikotnummer</b> tippen = Spieler ein- bzw. auswechseln (grün = auf dem Feld). Die Zeiten erscheinen in der Zeitleiste.</p>
   <div id="statEmpty" class="empty" style="display:none">Noch niemand in der Aufstellung.<br>Bitte im Tab <b>Kader</b> die Spieler für heute anhaken.</div>
 
   <div id="fpWrap" class="wrap">
@@ -316,6 +326,7 @@
   var S = null;
   try { S = JSON.parse(localStorage.getItem(STORE)); } catch(e){}
   if(!S || !S.kader) S = freshState();
+  if(!S.sw) S.sw = [];   // Ein-/Auswechslungen: {p, t, on}
   function save(){ try{ localStorage.setItem(STORE, JSON.stringify(S)); }catch(e){} }
 
   var $ = function(id){ return document.getElementById(id); };
@@ -422,7 +433,8 @@
         if(!confirm(who(p)+" "+(p.nach||"")+" aus dem Kader entfernen?"+(used?"\n\nAchtung: Für diesen Spieler sind im aktuellen Spiel Aktionen erfasst – sie werden ebenfalls gelöscht.":""))) return;
         S.kader = S.kader.filter(function(x){return x!==p;});
         S.ev = S.ev.filter(function(e){return e.p!==p.id;});
-        S.hist = S.hist.filter(function(h){return h.ev.p!==p.id;});
+        S.sw = S.sw.filter(function(w){return w.p!==p.id;});
+        S.hist = S.hist.filter(function(h){return (h.ev||h.sw).p!==p.id;});
         save(); renderKader();
       });
       body.appendChild(tr);
@@ -472,7 +484,7 @@
 
   $("newGame").addEventListener("click", function(){
     if(!confirm("Neues Spiel starten?\n\n• Alle erfassten Aktionen und die Stoppuhr werden gelöscht\n• „Nr. heute“ wird geleert\n• Kader und Aufstellung bleiben erhalten\n\nTipp: Vorher ggf. CSV exportieren.")) return;
-    S.ev = []; S.hist = []; S.clock = {acc:0,start:null};
+    S.ev = []; S.sw = []; S.hist = []; S.clock = {acc:0,start:null};
     S.kader.forEach(function(p){ p.heute=""; });
     S.meta.opp = ""; S.meta.date = today();
     $("opp").value = ""; $("date").value = S.meta.date;
@@ -507,7 +519,8 @@
     players.forEach(function(p){
       var c = counts(p.id);
       var tr = document.createElement("tr");
-      tr.innerHTML = '<td class="name"><span class="badge'+(p.heute?" swap":"")+'">'+esc(num(p)||"–")+"</span>"+esc(disp(p))+"</td>";
+      tr.innerHTML = '<td class="name"><span class="badge tgl'+(p.heute?" swap":"")+(onField(p.id)?" on":"")+'">'+esc(num(p)||"–")+"</span>"+esc(disp(p))+"</td>";
+      tr.querySelector(".badge").addEventListener("click", function(){ toggleField(p); });
       cols.forEach(function(col){
         var td = document.createElement("td");
         if(col.type==="tap"){
@@ -533,6 +546,39 @@
     buildTable("fp", FP_COLS, fp, "Feldspieler", false);
     buildTable("gk", GK_COLS, gk, "Torwart", true);
     $("undo").disabled = S.hist.length===0;
+    var oc = $("onCount");
+    if(S.sw.length){
+      var nf = fp.filter(function(p){return onField(p.id);}).length, ng = gk.filter(function(p){return onField(p.id);}).length;
+      oc.style.display = ""; oc.textContent = "Auf dem Feld: "+nf+" + "+ng+" TW";
+      oc.className = (nf+ng>7) ? "warn" : "";
+    } else oc.style.display = "none";
+  }
+
+  // ======================= EIN-/AUSWECHSELN =======================
+  function lastSw(pid){ for(var i=S.sw.length-1;i>=0;i--) if(S.sw[i].p===pid) return S.sw[i]; return null; }
+  function onField(pid){ var w = lastSw(pid); return !!(w && w.on); }
+  function toggleField(p){
+    var t = clockMs(), last = lastSw(p.id);
+    // Versehentlich getippt? Erneuter Tipp innerhalb von 5 Sekunden nimmt den Wechsel zurück
+    if(last && Math.abs(t-last.t) < 5000 && S.hist.length && S.hist[S.hist.length-1].sw===last){
+      S.sw.splice(S.sw.lastIndexOf(last),1); S.hist.pop();
+      save(); renderStats(); toast(who(p)+" · Wechsel zurückgenommen", true); return;
+    }
+    var w = {p:p.id, t:t, on: onField(p.id) ? 0 : 1};
+    S.sw.push(w); S.hist.push({op:"sw", sw:w});
+    save(); renderStats();
+    toast(fmt(t)+" · "+who(p)+(w.on?" eingewechselt":" ausgewechselt")+(S.clock.start?"":"  (Uhr steht!)"));
+  }
+  // Einsatz-Intervalle eines Spielers; ein offenes Intervall endet bei "bis"
+  function intervals(pid, bis){
+    var out = [], start = null;
+    S.sw.forEach(function(w){
+      if(w.p!==pid) return;
+      if(w.on && start===null) start = w.t;
+      else if(!w.on && start!==null){ if(w.t>start) out.push([start,w.t]); start = null; }
+    });
+    if(start!==null && bis>start) out.push([start,bis]);
+    return out;
   }
   function refreshStatsKeepFlash(sel){
     renderStats();
@@ -569,6 +615,14 @@
 
   function undo(){
     var h = S.hist.pop(); if(!h) return;
+    if(h.op==="sw"){
+      var i = S.sw.lastIndexOf(h.sw); if(i<0) i = S.sw.length-1;
+      var w = S.sw.splice(i,1)[0] || h.sw; save();
+      if(current==="stat") renderStats(); if(current==="zeit") renderTimeline();
+      var q = byId(w.p);
+      toast("Rückgängig: "+(q?who(q):"")+(w.on?" eingewechselt":" ausgewechselt"), true);
+      return;
+    }
     if(h.op==="add"){ S.ev = S.ev.filter(function(e){return e!==h.ev && e.id!==h.ev.id;}); }
     else { S.ev.splice(Math.min(h.idx,S.ev.length),0,h.ev); }
     save();
@@ -605,10 +659,11 @@
         h.push('<span><span class="dot '+d.c+'">'+d.s+"</span>"+d.n+"</span>");
       });
     });
+    h.push('<span><span class="bar-on"></span>auf dem Feld (nur wenn Wechsel erfasst)</span>');
     $("legend").innerHTML = h.join("");
   }
 
-  function timelineSvg(evs, maxMin, width){
+  function timelineSvg(evs, maxMin, width, iv){
     var padL=8, padR=14, laneH=24, axisH=22;
     var W = Math.max(300, width), innerW = W-padL-padR;
     var x = function(ms){ return padL + Math.min(1, ms/(maxMin*60000))*innerW; };
@@ -623,6 +678,11 @@
     var s = '<svg viewBox="0 0 '+W+' '+H+'" height="'+H+'" xmlns="http://www.w3.org/2000/svg">';
     var axisY = nL*laneH + 6;
     s += '<line x1="'+padL+'" x2="'+(W-padR)+'" y1="'+axisY+'" y2="'+axisY+'" stroke="#9aa1ab" stroke-width="1.5"/>';
+    // Zeiten auf dem Feld als grüner Balken auf der Zeitachse
+    (iv||[]).forEach(function(r){
+      var x1 = x(r[0]), x2 = Math.max(x(r[1]), x1+2);
+      s += '<rect x="'+x1+'" y="'+(axisY-4)+'" width="'+(x2-x1)+'" height="8" rx="4" fill="#1b8a4a" fill-opacity=".6"><title>auf dem Feld '+fmt(r[0])+'–'+fmt(r[1])+'</title></rect>';
+    });
     for(var m=0;m<=maxMin;m+=5){
       var xx = x(m*60000), major = (m%10===0);
       s += '<line x1="'+xx+'" x2="'+xx+'" y1="'+(m===30?2:axisY-(major?6:3))+'" y2="'+(axisY+(major?5:3))+'" stroke="'+(m===30?"#7a8391":"#9aa1ab")+'"'+(m===30?' stroke-dasharray="3 3"':"")+'/>';
@@ -644,25 +704,31 @@
     $("gameTitle2").textContent = title();
     renderLegend();
     var body = $("zeitBody"); body.innerHTML = "";
-    var maxT = 0; S.ev.forEach(function(e){ if(e.t>maxT) maxT=e.t; });
+    var now = clockMs();
+    var maxT = 0; S.ev.forEach(function(e){ if(e.t>maxT) maxT=e.t; }); S.sw.forEach(function(w){ if(w.t>maxT) maxT=w.t; });
+    if(S.sw.length && now>maxT) maxT = now;
     var maxMin = Math.max(60, Math.ceil((maxT+1)/300000)*5);
     // Spieler: Aufstellung + alle mit Aktionen; Feldspieler zuerst, dann Torhüter
-    var players = S.kader.filter(function(p){ return p.dabei || S.ev.some(function(e){return e.p===p.id;}); })
+    var players = S.kader.filter(function(p){ return p.dabei || S.ev.some(function(e){return e.p===p.id;}) || S.sw.some(function(w){return w.p===p.id;}); })
       .sort(function(a,b){ return (a.tw-b.tw) || nval(a)-nval(b) || a.id-b.id; });
     if(!players.length){ body.innerHTML = '<div class="empty">Noch keine Spieler in der Aufstellung.</div>'; return; }
     var width = body.clientWidth - 26;
     players.forEach(function(p){
       var evs = S.ev.filter(function(e){return e.p===p.id;}).sort(function(a,b){return a.t-b.t;});
-      var c = counts(p.id), sum;
+      var c = counts(p.id), sum, iv = intervals(p.id, now);
       if(p.tw) sum = "Paraden "+c.geh+" · Gegentreffer "+c.geg+(c.geh+c.geg?" · Quote "+quote(true,c):"")+" · 7m gehalten "+c.g7+"/"+c.m7+zwei(c);
       else sum = "Tore "+c.tore+"/"+c.wuerfe+(c.wuerfe?" ("+quote(false,c)+")":"")+" · 7m "+c.t7+"/"+c.w7+" · Assists "+c.assists+
                  " · Fehler "+(c.tf+c.pf)+" · Ballgewinne "+c.bg+" · Abwehr "+c.abw+zwei(c);
+      if(S.sw.some(function(w){return w.p===p.id;})){
+        var tot = iv.reduce(function(a,r){return a+r[1]-r[0];},0);
+        sum += " · <b>Einsatzzeit "+fmt(tot)+"</b> ("+iv.length+(iv.length===1?" Einsatz":" Einsätze")+")";
+      }
       var card = document.createElement("div"); card.className="card";
       card.innerHTML = '<h3><span class="badge'+(p.heute?" swap":"")+'">'+esc(num(p)||"–")+"</span>"+esc(disp(p))+
         (p.nach?' <span style="font-weight:400;color:#888;font-size:14px">'+esc(p.vor+" "+p.nach)+"</span>":"")+
         (p.tw?' <span style="font-weight:600;color:#888;font-size:13px">· Torwart</span>':"")+"</h3>"+
         '<div class="sum">'+sum+"</div>"+
-        (evs.length ? timelineSvg(evs, maxMin, width) +
+        (evs.length||iv.length ? timelineSvg(evs, maxMin, width, iv) +
           '<div class="chips">'+evs.map(function(e){ var d=evInfo(e); return '<span class="chip '+d.c+'"><b>'+fmt(e.t)+"</b>"+d.n+"</span>"; }).join("")+"</div>"
           : '<div class="noev">Keine Aktionen erfasst.</div>');
       body.appendChild(card);
@@ -686,10 +752,22 @@
       });
       L.push("");
     });
+    if(S.sw.length){
+      var now = clockMs();
+      L.push(["Einsatzzeiten","Nr","Name","Einsatzzeit","Einsätze"].map(cc).join(";"));
+      S.kader.filter(function(p){ return S.sw.some(function(w){return w.p===p.id;}); })
+        .sort(function(a,b){ return nval(a)-nval(b); }).forEach(function(p){
+          var iv = intervals(p.id, now), tot = iv.reduce(function(a,r){return a+r[1]-r[0];},0);
+          L.push(["", num(p), (p.vor+" "+p.nach).trim(), fmt(tot), iv.map(function(r){return fmt(r[0])+"-"+fmt(r[1]);}).join(", ")].map(cc).join(";"));
+        });
+      L.push("");
+    }
     L.push(["Zeitleiste","Zeit","Nr","Name","Aktion"].map(cc).join(";"));
-    S.ev.slice().sort(function(a,b){return a.t-b.t;}).forEach(function(e){
-      var p = byId(e.p); if(!p) return;
-      L.push(["", fmt(e.t), num(p), (p.vor+" "+p.nach).trim(), evInfo(e).n].map(cc).join(";"));
+    var rows = S.ev.map(function(e){ return {t:e.t, p:e.p, n:evInfo(e).n}; })
+      .concat(S.sw.map(function(w){ return {t:w.t, p:w.p, n:w.on?"eingewechselt":"ausgewechselt"}; }));
+    rows.sort(function(a,b){return a.t-b.t;}).forEach(function(r){
+      var p = byId(r.p); if(!p) return;
+      L.push(["", fmt(r.t), num(p), (p.vor+" "+p.nach).trim(), r.n].map(cc).join(";"));
     });
     var m = S.meta;
     var name = "Statistik_"+(m.date||"")+"_"+(m.opp||"Spiel").replace(/[^\wäöüÄÖÜß-]+/g,"_")+".csv";
